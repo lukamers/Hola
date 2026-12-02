@@ -44,6 +44,13 @@ h2 { font-size: 22px; margin: 0 0 4px; }
 .plan { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 0 0 18px; }
 .plan h3 { margin: 0 0 6px; font-size: 16px; }
 .plan ol { margin: 0; padding-left: 20px; line-height: 1.6; }
+.sync { margin-top: 18px; }
+.sync .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.sync button { border: 0; background: var(--accent); color: #fff; border-radius: 8px; padding: 8px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+.sync textarea { width: 100%; font: 13px Consolas, monospace; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); color: var(--ink); margin-top: 6px; }
+.syncmsg { margin: 6px 0 0; font-size: 14px; color: var(--good); min-height: 1em; }
+.syncmsg.bad { color: #c0392b; }
+[hidden] { display: none !important; }
 .pdfwrap { display: flex; height: 100%; }
 .pdfs { width: 240px; flex: none; padding: 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .pdfs button { width: 100%; text-align: left; background: var(--tab); color: var(--ink); border: 1px solid var(--line); }
@@ -72,7 +79,7 @@ h2 { font-size: 22px; margin: 0 0 4px; }
   <section class="panel on" id="t-inicio">
     <div class="scroll"><div class="wrap">
       <h2>¡Hola! ¿Qué practicamos hoy?</h2>
-      <p class="sub">Todo tu entrenamiento en un solo lugar. Tocá una pestaña de arriba o una tarjeta.</p>
+      <p class="sub">Todo tu entrenamiento en un solo lugar. Tocá una pestaña de arriba o una tarjeta. · <a href="#" style="color:var(--accent)" onclick="document.getElementById('sync').scrollIntoView({behavior:'smooth'});return false">📲 Pasar mi progreso</a></p>
       <div class="plan">
         <h3>Plan de 30 minutos</h3>
         <ol>
@@ -83,6 +90,17 @@ h2 { font-size: 22px; margin: 0 0 4px; }
         </ol>
       </div>
       <div class="grid" id="cards"></div>
+      <div class="plan sync" id="sync">
+        <h3>📲 Pasar mi progreso a otro dispositivo</h3>
+        <p class="sub" style="margin:0 0 10px">Tu progreso se guarda en cada dispositivo por separado. Para pasarlo: en el que tiene tu progreso tocá <b>Copiar mi código</b> y mandátelo (por ejemplo por WhatsApp). En el otro, pegalo acá abajo y tocá <b>Cargar</b>. Se juntan los dos progresos, así que no se pierde nada.</p>
+        <div class="row">
+          <button id="syncCopy">📋 Copiar mi código</button>
+          <button id="syncShare" hidden>📤 Compartir</button>
+        </div>
+        <textarea id="syncIn" rows="3" placeholder="Pegá acá el código que te mandaste (empieza con AJ)"></textarea>
+        <div class="row"><button id="syncLoad">⬇ Cargar código</button></div>
+        <p id="syncMsg" class="syncmsg"></p>
+      </div>
     </div></div>
   </section>
   <!--PANELS-->
@@ -194,9 +212,93 @@ if (!valid.includes(first)) first = readLS("hub-tab");
 if (!valid.includes(first)) first = "inicio";
 show(TEST ? "inicio" : first);
 
+// ---------- Pasar progreso (export / import con merge) ----------
+const SYNC_KEYS = ["entrenador-stats", "entrenador-negras-stats", "puzzles-luka", "puzzles-luka-bot", "puzzles-luka-user", "vista-luka", "finales_v1"];
+function b64urlEnc(bytes) { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function b64urlDec(str) { str = str.replace(/-/g, "+").replace(/_/g, "/"); while (str.length % 4) str += "="; const bin = atob(str); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+async function streamBytes(bytes, stream) { const r = new Response(new Blob([bytes]).stream().pipeThrough(stream)); return new Uint8Array(await r.arrayBuffer()); }
+function collect() { const d = {}; SYNC_KEYS.forEach(k => { try { const v = localStorage.getItem(k); if (v !== null) d[k] = v; } catch (e) {} }); return d; }
+async function makeCode() {
+  const raw = new TextEncoder().encode(JSON.stringify({ v: 1, d: collect() }));
+  if (typeof CompressionStream !== "undefined") { try { return "AJ1-" + b64urlEnc(await streamBytes(raw, new CompressionStream("deflate-raw"))); } catch (e) {} }
+  return "AJ0-" + b64urlEnc(raw);
+}
+async function readCode(code) {
+  code = (code || "").replace(/\s+/g, "");
+  const m = /^AJ([01])-([A-Za-z0-9_-]+)$/.exec(code); if (!m) throw new Error("formato");
+  let bytes = b64urlDec(m[2]);
+  if (m[1] === "1") bytes = await streamBytes(bytes, new DecompressionStream("deflate-raw"));
+  const obj = JSON.parse(new TextDecoder().decode(bytes));
+  if (!obj || obj.v !== 1 || typeof obj.d !== "object") throw new Error("version");
+  return obj.d;
+}
+function deepMerge(a, b) {
+  if (a === undefined || a === null) return b;
+  if (b === undefined || b === null) return a;
+  if (typeof a === "number" && typeof b === "number") return Math.max(a, b);
+  if (Array.isArray(a) && Array.isArray(b)) { const seen = new Set(a.map(x => JSON.stringify(x))); const out = a.slice(); b.forEach(x => { const k = JSON.stringify(x); if (!seen.has(k)) { seen.add(k); out.push(x); } }); return out; }
+  if (typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
+    const out = {}; new Set([...Object.keys(a), ...Object.keys(b)]).forEach(k => { out[k] = deepMerge(a[k], b[k]); });
+    if ("rating" in a && "rating" in b && "nRated" in a && "nRated" in b) out.rating = (b.nRated > a.nRated) ? b.rating : a.rating;
+    return out;
+  }
+  return b;
+}
+function mergeInto(incoming) {
+  let n = 0;
+  SYNC_KEYS.forEach(k => {
+    if (!(k in incoming)) return;
+    let cur = null; try { cur = localStorage.getItem(k); } catch (e) {}
+    let val = incoming[k];
+    if (cur !== null) {
+      try { val = JSON.stringify(deepMerge(JSON.parse(cur), JSON.parse(incoming[k]))); }
+      catch (e) { val = incoming[k]; }  // texto plano (por ej. el usuario de chess.com)
+    }
+    try { localStorage.setItem(k, val); n++; } catch (e) {}
+  });
+  return n;
+}
+function syncMsg(t, bad) { const m = document.getElementById("syncMsg"); m.textContent = t; m.classList.toggle("bad", !!bad); }
+document.getElementById("syncCopy").onclick = async () => {
+  const code = await makeCode(); const ta = document.getElementById("syncIn");
+  try { await navigator.clipboard.writeText(code); syncMsg("¡Código copiado! Mandátelo y pegalo en el otro dispositivo."); }
+  catch (e) { ta.value = code; ta.select(); syncMsg("Copiá el código que quedó marcado abajo."); }
+};
+if (navigator.share) {
+  const sb = document.getElementById("syncShare"); sb.hidden = false;
+  sb.onclick = async () => { try { await navigator.share({ title: "Mi progreso de ajedrez", text: await makeCode() }); } catch (e) {} };
+}
+document.getElementById("syncLoad").onclick = async () => {
+  try {
+    const d = await readCode(document.getElementById("syncIn").value);
+    const n = mergeInto(d);
+    syncMsg(`¡Listo! Se juntó tu progreso (${n} partes). Recargando…`);
+    setTimeout(() => location.reload(), 1200);
+  } catch (e) { syncMsg("Ese código no anda. Fijate de copiarlo completo (empieza con AJ).", true); }
+};
+
 if (TEST) {
   (async () => {
     const res = [];
+    // test de pasar progreso (guarda y restaura lo que hubiera)
+    try {
+      const backup = collect();
+      const wipe = () => SYNC_KEYS.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      wipe();
+      localStorage.setItem("puzzles-luka", JSON.stringify({ solved: { a: 1, b: 1 }, rating: 700, nRated: 10, best: 5, seen: ["a", "b"] }));
+      localStorage.setItem("entrenador-stats", JSON.stringify({ lines: 4, perfect: 2, mates: 1 }));
+      localStorage.setItem("puzzles-luka-user", "lukamer");
+      const code = await makeCode();
+      wipe();
+      localStorage.setItem("puzzles-luka", JSON.stringify({ solved: { c: 1 }, rating: 650, nRated: 3, best: 9, seen: ["c"] }));
+      const n = mergeInto(await readCode(code));
+      const P = JSON.parse(localStorage.getItem("puzzles-luka")), E = JSON.parse(localStorage.getItem("entrenador-stats"));
+      const ok = n === 3 && Object.keys(P.solved).length === 3 && P.rating === 700 && P.best === 9 && P.seen.length === 3
+        && E.lines === 4 && localStorage.getItem("puzzles-luka-user") === "lukamer" && code.startsWith("AJ1-");
+      let bad = false; try { await readCode("AJ1-xxx"); } catch (e) { bad = true; }
+      res.push("sync:" + (ok && bad ? "ok" : "FAIL") + "(" + code.length + ")");
+      wipe(); Object.keys(backup).forEach(k => localStorage.setItem(k, backup[k]));
+    } catch (e) { res.push("sync:FAIL " + e.message); }
     for (const p of PAGES) {
       show(p.id);
       const fr = await Promise.race([loadPage(p.id), new Promise(r => setTimeout(() => r(null), 15000))]);
@@ -207,7 +309,7 @@ if (TEST) {
     if (PDFS.length) { show("guias"); res.push("pdf:" + (document.querySelector("#pdfview iframe") ? "ok" : "FAIL")); }
     show("inicio");
     const cards = document.querySelectorAll("#cards .card").length;
-    document.body.setAttribute("data-test", (res.every(r => r.endsWith("ok")) ? "TEST OK " : "TEST FAIL ") + res.join(" ") + " cards=" + cards);
+    document.body.setAttribute("data-test", (res.every(r => /:ok/.test(r)) ? "TEST OK " : "TEST FAIL ") + res.join(" ") + " cards=" + cards);
   })();
 }
 </script>
